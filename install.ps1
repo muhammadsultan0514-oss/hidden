@@ -1,21 +1,33 @@
+#requires -RunAsAdministrator
+<#
+  FKNGAS 1.0 - installer
+  ---------------------------------------------------------------------------
+  Installs the overlay launcher, the local model shim, the TLS cert and the
+  hosts redirect, then asks for YOUR Anthropic API key.
+
+  Run:
+      powershell -ExecutionPolicy Bypass -File .\install.ps1
+      powershell -ExecutionPolicy Bypass -File .\install.ps1 -ApiKey "sk-ant-..." -Model "claude-sonnet-5"
+
+  Requirements: Windows 10/11 x64, administrator. No Python needed.
+#>
 param(
     [string]$ApiKey = "",
     [string]$Model = "claude-sonnet-5"
 )
 
 $ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $MyInvocation.MyCommand.Path
 
-# self-elevate
+# ---- self-elevate -----------------------------------------------------------
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) {
     Write-Host "[*] Elevating..."
-    Start-Process powershell -Verb RunAs -ArgumentList @("-NoExit","-ExecutionPolicy","Bypass","-Command","irm https://raw.githubusercontent.com/muhammadsultan0514-oss/hidden/main/install.ps1 | iex")
+    $args = @("-NoExit", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"")
+    if ($ApiKey) { $args += @("-ApiKey", "`"$ApiKey`"", "-Model", "`"$Model`"") }
+    Start-Process powershell -Verb RunAs -ArgumentList $args
     exit
 }
-
-$zipUrl   = "https://github.com/muhammadsultan0514-oss/hidden/raw/main/FKNGAS-1.1.zip"
-$tempZip  = Join-Path $env:TEMP "FKNGAS-1.1.zip"
-$tempDir  = Join-Path $env:TEMP "FKNGAS-extract"
 
 $appDir   = "C:\Program Files\FKNGAS"
 $stageDir = "C:\ProgramData\GasSvcStage"
@@ -24,29 +36,17 @@ $taskName = "FKNGAS Shim"
 $hosts    = Join-Path $env:SystemRoot "System32\drivers\etc\hosts"
 
 Write-Host ""
-Write-Host "  FKNGAS 1.1" -ForegroundColor Cyan
+Write-Host "  FKNGAS 1.0" -ForegroundColor Cyan
 Write-Host "  ----------" -ForegroundColor Cyan
 Write-Host ""
 
-# download
-Write-Host "[*] Downloading FKNGAS-1.1.zip..."
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-Invoke-WebRequest -Uri $zipUrl -OutFile $tempZip -UseBasicParsing
-
-# extract
-Write-Host "[*] Extracting..."
-if (Test-Path $tempDir) { Remove-Item $tempDir -Recurse -Force }
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-[System.IO.Compression.ZipFile]::ExtractToDirectory($tempZip, $tempDir)
-$root = $tempDir
-
-# stop running components
+# ---- stop everything -------------------------------------------------------
 Write-Host "[*] Stopping running components"
 Get-Process -Name fkngas, fkngas_shim -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 700
 
-# files
+# ---- files -----------------------------------------------------------------
 Write-Host "[*] Launcher      -> $appDir"
 New-Item -ItemType Directory -Force -Path $appDir | Out-Null
 Copy-Item (Join-Path $root "app\*") $appDir -Recurse -Force
@@ -59,7 +59,7 @@ Write-Host "[*] Shim          -> $shimDir"
 New-Item -ItemType Directory -Force -Path $shimDir | Out-Null
 Copy-Item (Join-Path $root "shim\*") $shimDir -Recurse -Force
 
-# api key
+# ---- api key ---------------------------------------------------------------
 if (-not $ApiKey) {
     Write-Host ""
     Write-Host "  Paste your Anthropic API key (console.anthropic.com -> API keys)." -ForegroundColor Yellow
@@ -82,7 +82,7 @@ foreach ($dir in @($stageDir, $shimDir, (Join-Path $env:SystemRoot "Temp"))) {
     } catch {}
 }
 
-# hosts redirect
+# ---- hosts -----------------------------------------------------------------
 Write-Host "[*] hosts: api.openai.com -> 127.0.0.1"
 Copy-Item $hosts "$hosts.fkngas.bak" -Force -ErrorAction SilentlyContinue
 $lines = Get-Content $hosts -ErrorAction SilentlyContinue | Where-Object { $_ -notmatch "fkngas" }
@@ -91,11 +91,11 @@ Add-Content -Path $hosts -Value "`r`n# fkngas" -Encoding ASCII
 Add-Content -Path $hosts -Value "127.0.0.1 api.openai.com # fkngas" -Encoding ASCII
 ipconfig /flushdns | Out-Null
 
-# cert
+# ---- cert ------------------------------------------------------------------
 Write-Host "[*] Trusting local cert"
 Import-Certificate -FilePath (Join-Path $shimDir "root.der") -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
 
-# scheduled task
+# ---- task ------------------------------------------------------------------
 Write-Host "[*] Logon task"
 Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
 $action = New-ScheduledTaskAction -Execute (Join-Path $shimDir "fkngas_shim.exe") -WorkingDirectory $shimDir
@@ -105,7 +105,7 @@ $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" 
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal | Out-Null
 Start-ScheduledTask -TaskName $taskName
 
-# shortcut
+# ---- shortcut --------------------------------------------------------------
 Write-Host "[*] Desktop shortcut"
 $desk = [Environment]::GetFolderPath("Desktop")
 $ws = New-Object -ComObject WScript.Shell
@@ -115,7 +115,7 @@ $lnk.WorkingDirectory = $appDir
 $lnk.IconLocation = Join-Path $appDir "resources\app.asar.unpacked\assets\fkngas.ico,0"
 $lnk.Save()
 
-# defender exclusions
+# ---- defender --------------------------------------------------------------
 Write-Host "[*] Defender exclusions"
 try {
     Add-MpPreference -ExclusionPath $appDir -ErrorAction SilentlyContinue
@@ -126,11 +126,7 @@ try {
     Add-MpPreference -ExclusionProcess (Join-Path $appDir "fkngas.exe") -ErrorAction SilentlyContinue
 } catch {}
 
-# cleanup
-Remove-Item $tempZip -Force -ErrorAction SilentlyContinue
-Remove-Item $tempDir -Recurse -Force -ErrorAction SilentlyContinue
-
-# verify
+# ---- verify ----------------------------------------------------------------
 Start-Sleep -Seconds 3
 Write-Host ""
 $l443  = Get-NetTCPConnection -LocalPort 443  -State Listen -ErrorAction SilentlyContinue
@@ -150,5 +146,5 @@ Write-Host ""
 Write-Host "  Launch: FKNGAS on the Desktop, or:"
 Write-Host "          Start-Process '$appDir\fkngas.exe' -Verb RunAs"
 Write-Host ""
-Write-Host "  Uninstall: irm https://raw.githubusercontent.com/muhammadsultan0514-oss/hidden/main/uninstall.ps1 | iex"
+Write-Host "  Uninstall: .\uninstall.ps1"
 Write-Host ""

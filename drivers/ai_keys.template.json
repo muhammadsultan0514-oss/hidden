@@ -1,0 +1,5 @@
+{
+  "provider": "openrouter",
+  "api_key": "",
+  "model": "openai/gpt-4o-mini"
+}
